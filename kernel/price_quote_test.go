@@ -10,7 +10,15 @@ import (
 	"nofx/store"
 )
 
+func mockPositionQuoteFailure(t *testing.T) {
+	t.Helper()
+	old := fetchStrategyQuote
+	fetchStrategyQuote = func(string, string) (*market.Quote, error) { return nil, fmt.Errorf("offline") }
+	t.Cleanup(func() { fetchStrategyQuote = old })
+}
+
 func TestPositionQuoteOverridesOnlyPriceAndUsesPositionSnapshot(t *testing.T) {
+	mockPositionQuoteFailure(t)
 	ctx := &Context{Positions: []PositionInfo{{Symbol: "SOLUSDT", MarkPrice: 95.87, MarkObservedAt: time.Now().UnixMilli(), MarkPriceTime: time.Now().UnixMilli()}}, MarketDataMap: map[string]*market.Data{"SOLUSDT": {Symbol: "SOLUSDT", CurrentPrice: 96.48, IndicatorPrice: 96.48, CurrentEMA20: 94, IndicatorAsOf: time.Now(), IndicatorTimeframe: "1m", TimeframeData: map[string]*market.TimeframeSeriesData{"1m": {Timeframe: "1m", AsOf: time.Now(), Klines: []market.KlineBar{{Time: 1, Close: 96.48}}}}}}}
 	original := ctx.MarketDataMap["SOLUSDT"]
 	alignPositionQuotes(ctx, "binance_paper")
@@ -32,8 +40,9 @@ func TestPositionQuoteOverridesOnlyPriceAndUsesPositionSnapshot(t *testing.T) {
 }
 
 func TestStalePositionStillManageableButOpeningGateFailsClosed(t *testing.T) {
+	mockPositionQuoteFailure(t)
 	now := time.Now()
-	ctx := &Context{Positions: []PositionInfo{{Symbol: "SOLUSDT", MarkPrice: 95.87, MarkObservedAt: now.Add(-time.Minute).UnixMilli(), MarkPriceTime: now.Add(-time.Minute).UnixMilli()}}, MarketDataMap: map[string]*market.Data{"SOLUSDT": {IndicatorPrice: 96, IndicatorAsOf: now.Add(-time.Hour), IndicatorTimeframe: "1m", IndicatorIssue: "stale candle timestamp"}}}
+	ctx := &Context{Positions: []PositionInfo{{Symbol: "SOLUSDT", MarkPrice: 95.87, MarkObservedAt: now.Add(-market.QuoteMaxAge - time.Minute).UnixMilli(), MarkPriceTime: now.Add(-market.QuoteMaxAge - time.Minute).UnixMilli()}}, MarketDataMap: map[string]*market.Data{"SOLUSDT": {IndicatorPrice: 96, IndicatorAsOf: now.Add(-time.Hour), IndicatorTimeframe: "1m", IndicatorIssue: "stale candle timestamp"}}}
 	alignPositionQuotes(ctx, "binance_paper")
 	d := ctx.MarketDataMap["SOLUSDT"]
 	if d.CurrentPrice != 95.87 || d.Quote.Fresh(now) || d.OpeningAllowed(now) {
@@ -47,6 +56,7 @@ func TestStalePositionStillManageableButOpeningGateFailsClosed(t *testing.T) {
 }
 
 func TestCandleFailureRetainsExistingPositionPrompt(t *testing.T) {
+	mockPositionQuoteFailure(t)
 	ctx := &Context{Positions: []PositionInfo{{Symbol: "SOLUSDT", Side: "long", MarkPrice: 95.87, MarkObservedAt: time.Now().UnixMilli(), MarkPriceTime: time.Now().UnixMilli(), EntryPrice: 90, UnrealizedPnL: 5}}, MarketDataMap: map[string]*market.Data{}}
 	alignPositionQuotes(ctx, "binance_paper")
 	cfg := store.GetDefaultStrategyConfig("en")
@@ -80,5 +90,54 @@ func TestRefreshAfterModelLatencyPreservesIndicatorsAndCloseSnapshot(t *testing.
 	blockUnsafeOpenings(decisions, ctx, "binance_paper", now)
 	if decisions[0].Action != "wait" || decisions[1].Action != "close_long" {
 		t.Fatal("failed quote did not fail closed")
+	}
+}
+
+func TestHeldQuoteUsesPublicTimestampWithoutChangingPnL(t *testing.T) {
+	old := fetchStrategyQuote
+	defer func() { fetchStrategyQuote = old }()
+	now := time.Now()
+	calls := 0
+	fetchStrategyQuote = func(symbol, exchange string) (*market.Quote, error) {
+		calls++
+		if symbol != "BANUSDT" || exchange != "binance_paper" {
+			t.Fatalf("wrong route %s %s", symbol, exchange)
+		}
+		return &market.Quote{Price: 0.056, Source: "binance_paper:public_mark_price", AsOf: now, ObservedAt: now}, nil
+	}
+	original := &market.Data{Symbol: "BANUSDT", IndicatorPrice: 0.055, IndicatorAsOf: now, IndicatorTimeframe: "15m"}
+	ctx := &Context{Positions: []PositionInfo{{Symbol: "BANUSDT", Side: "long", EntryPrice: 0.054, MarkPrice: 0.0554, MarkObservedAt: now.UnixMilli(), UnrealizedPnL: 1.92}}, MarketDataMap: map[string]*market.Data{"BANUSDT": original}}
+	refreshPositionQuotes(ctx, "binance_paper")
+	alignPositionQuotes(ctx, "binance_paper")
+	cfg := store.GetDefaultStrategyConfig("en")
+	prompt := NewStrategyEngine(&cfg).BuildUserPrompt(ctx)
+	data := ctx.MarketDataMap["BANUSDT"]
+	if !data.OpeningAllowed(now) || data.CurrentPrice != 0.056 || data.IndicatorPrice != 0.055 {
+		t.Fatalf("bad held quote %+v", data)
+	}
+	if ctx.Positions[0].MarkPrice != 0.0554 || ctx.Positions[0].UnrealizedPnL != 1.92 || original.Quote != nil {
+		t.Fatal("account or indicator snapshot mutated")
+	}
+	if !strings.Contains(prompt, "Current 0.0554") || !strings.Contains(prompt, "current_price = 0.0560") || !strings.Contains(prompt, "opening_allowed = true") {
+		t.Fatalf("unclear quote bases: %s", prompt)
+	}
+	if calls != 1 {
+		t.Fatalf("prompt rendering refetched quote: %d", calls)
+	}
+}
+
+func TestHeldQuoteFailureCannotAuthorizeOpeningEvenWithFreshAccountTimestamp(t *testing.T) {
+	mockPositionQuoteFailure(t)
+	now := time.Now()
+	ctx := &Context{Positions: []PositionInfo{{Symbol: "BANUSDT", MarkPrice: 0.055, MarkPriceTime: now.UnixMilli(), MarkObservedAt: now.UnixMilli()}}, MarketDataMap: map[string]*market.Data{"BANUSDT": {IndicatorAsOf: now, IndicatorTimeframe: "15m"}}}
+	refreshPositionQuotes(ctx, "binance")
+	alignPositionQuotes(ctx, "binance")
+	if ctx.MarketDataMap["BANUSDT"].OpeningAllowed(now) {
+		t.Fatal("account fallback authorized an opening")
+	}
+	decisions := []Decision{{Symbol: "BANUSDT", Action: "open_long"}, {Symbol: "BANUSDT", Action: "close_long"}, {Symbol: "BANUSDT", Action: "hold"}}
+	blockUnsafeOpenings(decisions, ctx, "binance", now)
+	if decisions[0].Action != "wait" || decisions[1].Action != "close_long" || decisions[2].Action != "hold" {
+		t.Fatalf("unsafe fallback decisions %+v", decisions)
 	}
 }

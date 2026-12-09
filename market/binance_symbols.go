@@ -54,7 +54,7 @@ func usesXyzMarket(symbol, exchange string) bool {
 var binanceKlineClient = &http.Client{Timeout: 15 * time.Second}
 
 // getKlinesFromBinance reads USDT-M futures candles straight from Binance.
-// Used for the stock and commodity contracts that CoinAnk does not carry.
+// Uses the shared scheduler for all Binance contracts, avoiding CoinAnk scan budgets.
 func getKlinesFromBinance(symbol, interval string, limit int) ([]Kline, error) {
 	if limit <= 0 || limit > 1500 {
 		limit = 500
@@ -98,13 +98,13 @@ func getKlinesFromBinance(symbol, interval string, limit int) ([]Kline, error) {
 }
 
 // getKlinesFor picks the candle source for symbol on exchange: Hyperliquid
-// for its xyz: market, Binance itself for Binance stock contracts, CoinAnk
+// for its xyz: market, Binance itself for Binance contracts, CoinAnk
 // otherwise.
 func getKlinesFor(symbol, interval, exchange string, limit int) ([]Kline, error) {
 	if usesXyzMarket(symbol, exchange) {
 		return getKlinesFromHyperliquid(symbol, interval, limit)
 	}
-	if binanceFamily(exchange) && IsXyzDexAsset(symbol) {
+	if binanceFamily(exchange) {
 		return getKlinesFromBinance(symbol, interval, limit)
 	}
 	// Multi-timeframe data has always come from Binance via CoinAnk.

@@ -99,6 +99,7 @@ func GetFullDecisionWithStrategy(ctx *Context, mcpClient mcp.AIClient, engine *S
 			return nil, fmt.Errorf("failed to fetch market data: %w", err)
 		}
 	}
+	refreshPositionQuotes(ctx, engine.Exchange())
 	alignPositionQuotes(ctx, engine.Exchange())
 	pruneCandidateCoinsWithoutMarketData(ctx)
 	enrichVergexDataWithStrategy(ctx, engine)
@@ -317,9 +318,40 @@ func pruneCandidateCoinsWithoutMarketData(ctx *Context) {
 var fetchStrategyCandles = market.GetWithTimeframesFor
 var fetchStrategyQuote = market.GetReferenceQuote
 
-// alignPositionQuotes shares the account snapshot's price/PnL basis with the
-// market section. Never refetch/replace a held symbol with a different quote.
-// Shallow-copy Data so shared candle/indicator snapshots remain unchanged.
+// refreshPositionQuotes reads public quotes once during decision preparation.
+// Prompt rendering remains side-effect free; account marks only back PnL display.
+func refreshPositionQuotes(ctx *Context, exchange string) {
+	if ctx.MarketDataMap == nil {
+		ctx.MarketDataMap = make(map[string]*market.Data)
+	}
+	for _, pos := range ctx.Positions {
+		key := pos.Symbol
+		data := ctx.MarketDataMap[key]
+		if data == nil {
+			data = ctx.MarketDataMap[market.NormalizeFor(key, exchange)]
+		}
+		if data == nil {
+			data = &market.Data{Symbol: key, IndicatorIssue: "candles unavailable"}
+		}
+		if data.Quote != nil && !strings.HasPrefix(data.Quote.Source, "account_position_mark") && data.Quote.Fresh(time.Now()) {
+			continue
+		}
+		copyData := *data
+		quote, err := fetchStrategyQuote(key, exchange)
+		if err != nil {
+			logger.Infof("⚠️ Reference quote unavailable for held %s: %v (opening disabled)", key, err)
+			quote = nil
+		}
+		copyData.SetQuote(quote)
+		ctx.MarketDataMap[key] = &copyData
+		if normalized := market.NormalizeFor(key, exchange); normalized != key {
+			ctx.MarketDataMap[normalized] = &copyData
+		}
+	}
+}
+
+// alignPositionQuotes preserves independent market quotes and fills missing
+// market sections with account marks, which cannot authorize new exposure.
 func alignPositionQuotes(ctx *Context, exchange string) {
 	if ctx.MarketDataMap == nil {
 		ctx.MarketDataMap = make(map[string]*market.Data)
@@ -334,12 +366,15 @@ func alignPositionQuotes(ctx *Context, exchange string) {
 			data = &market.Data{Symbol: key, IndicatorIssue: "candles unavailable"}
 		}
 		copyData := *data
-		quote := &market.Quote{Price: pos.MarkPrice, Source: "account_position_mark (same snapshot as PnL; not a fill guarantee)"}
-		if pos.MarkObservedAt > 0 {
-			quote.ObservedAt = time.UnixMilli(pos.MarkObservedAt)
-		}
-		if pos.MarkPriceTime > 0 {
-			quote.AsOf = time.UnixMilli(pos.MarkPriceTime)
+		quote := copyData.Quote
+		if quote == nil {
+			quote = &market.Quote{Price: pos.MarkPrice, Source: "account_position_mark (same snapshot as PnL; public quote unavailable)"}
+			if pos.MarkObservedAt > 0 {
+				quote.ObservedAt = time.UnixMilli(pos.MarkObservedAt)
+			}
+			if pos.MarkPriceTime > 0 {
+				quote.AsOf = time.UnixMilli(pos.MarkPriceTime)
+			}
 		}
 		copyData.SetQuote(quote)
 		ctx.MarketDataMap[key] = &copyData
@@ -536,7 +571,7 @@ func validateJSONFormat(jsonStr string) error {
 		return fmt.Errorf("JSON must start with [{ (whitespace allowed), actual: %s", trimmed[:min(20, len(trimmed))])
 	}
 
-	if strings.Contains(jsonStr, "~") {
+	if hasTildeOutsideString(jsonStr) {
 		return fmt.Errorf("JSON cannot contain range symbol ~, all numbers must be precise single values")
 	}
 
@@ -551,6 +586,32 @@ func validateJSONFormat(jsonStr string) error {
 	}
 
 	return nil
+}
+
+func hasTildeOutsideString(s string) bool {
+	inString, escaped := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inString {
+			if escaped {
+				escaped = false
+				continue
+			}
+			switch c {
+			case '\\':
+				escaped = true
+			case '"':
+				inString = false
+			}
+			continue
+		}
+		if c == '"' {
+			inString = true
+		} else if c == '~' {
+			return true
+		}
+	}
+	return false
 }
 
 func min(a, b int) int {

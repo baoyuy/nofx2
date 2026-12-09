@@ -25,7 +25,7 @@ type Quote struct {
 	ObservedAt time.Time
 }
 
-const QuoteMaxAge = 30 * time.Second
+const QuoteMaxAge = 180 * time.Second
 const clockSkew = 5 * time.Second
 
 func validPrice(p float64) bool { return p > 0 && !math.IsNaN(p) && !math.IsInf(p, 0) }
@@ -48,7 +48,7 @@ func (d *Data) SetQuote(q *Quote) {
 // OpeningAllowed is deliberately fail-closed for unknown timestamps. Existing
 // holdings may still be managed or exited regardless of this opening-only gate.
 func (d *Data) OpeningAllowed(now time.Time) bool {
-	if d == nil || !d.Quote.Fresh(now) || d.IndicatorIssue != "" ||
+	if d == nil || !d.Quote.Fresh(now) || strings.HasPrefix(d.Quote.Source, "account_position_mark") || d.IndicatorIssue != "" ||
 		candleTimeIssue(d.IndicatorAsOf, d.IndicatorTimeframe, now) != "" {
 		return false
 	}

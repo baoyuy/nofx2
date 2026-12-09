@@ -193,12 +193,16 @@ func GetWithTimeframesFor(symbol, exchange string, timeframes []string, primaryT
 	// Store data for all timeframes
 	timeframeData := make(map[string]*TimeframeSeriesData)
 	var primaryKlines []Kline
+	var primaryErr error
 
 	// Get K-line data for each timeframe
 	for _, tf := range timeframes {
 		klines, err := getKlinesFor(symbol, tf, exchange, 200)
 		if err != nil {
 			logger.Infof("⚠️ Failed to get %s %s K-line: %v", symbol, tf, err)
+			if tf == primaryTimeframe {
+				primaryErr = err
+			}
 			continue
 		}
 
@@ -217,7 +221,11 @@ func GetWithTimeframesFor(symbol, exchange string, timeframes []string, primaryT
 		timeframeData[tf] = seriesData
 	}
 
-	// If primary timeframe data is empty, return error
+	if primaryErr != nil {
+		return nil, fmt.Errorf("Primary timeframe %s K-line fetch failed: %w", primaryTimeframe, primaryErr)
+	}
+
+	// If the provider returned no primary candles, report empty data separately
 	if len(primaryKlines) == 0 {
 		return nil, fmt.Errorf("Primary timeframe %s K-line data is empty", primaryTimeframe)
 	}

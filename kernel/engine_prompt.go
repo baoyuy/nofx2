@@ -819,7 +819,7 @@ func (e *StrategyEngine) writeAvailableIndicators(sb *strings.Builder, zh bool) 
 func (e *StrategyEngine) BuildUserPrompt(ctx *Context) string {
 	var sb strings.Builder
 	alignPositionQuotes(ctx, e.Exchange())
-	sb.WriteString("Price basis: held symbols use the account position mark from the same snapshot as PnL. Public candidate quotes are references, not guaranteed fills. Candle closes/indicators are historical or unfinished-bar observations, NEVER real-time execution quotes. Unknown/stale quote or candle timestamps prohibit opening/increasing exposure, but must not prevent managing or exiting holdings.\n\n")
+	sb.WriteString("Price basis: position summaries use the account mark from the same snapshot as PnL. Market sections use independent public reference quotes for both held and candidate symbols; they can differ from the account snapshot and are not guaranteed fills. Account-mark fallbacks cannot authorize openings. Candle closes/indicators are historical or unfinished-bar observations, NEVER real-time execution quotes. Unknown/stale quote or candle timestamps prohibit opening/increasing exposure, but must not prevent managing or exiting holdings.\n\n")
 
 	// System status
 	sb.WriteString(fmt.Sprintf("Time: %s | Period: #%d | Runtime: %d minutes\n\n",

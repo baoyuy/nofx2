@@ -123,3 +123,20 @@ func TestQuoteCandleTimestampsAndIndicatorSeparation(t *testing.T) {
 		t.Error("candle-only data masquerades as live quote")
 	}
 }
+
+func TestQuoteFreshnessKeepsDeployed180SecondWindow(t *testing.T) {
+	now := time.Now()
+	for _, tc := range []struct {
+		age  time.Duration
+		want bool
+	}{{100 * time.Second, true}, {180 * time.Second, true}, {181 * time.Second, false}} {
+		q := &Quote{Price: 1, AsOf: now.Add(-tc.age), ObservedAt: now.Add(-tc.age)}
+		if q.Fresh(now) != tc.want {
+			t.Errorf("age %s fresh=%t", tc.age, q.Fresh(now))
+		}
+	}
+	q := &Quote{Price: 1, ObservedAt: now}
+	if q.Fresh(now) {
+		t.Fatal("unknown exchange timestamp accepted")
+	}
+}

@@ -166,7 +166,7 @@ func TestPrepareOpeningUsesPrimaryATRAndPortfolioStops(t *testing.T) {
 		}
 	}
 	openingQuote = func(string, string) (*market.Quote, error) {
-		return &market.Quote{Price: 100, AsOf: now.Add(-time.Minute), ObservedAt: now.Add(-time.Minute)}, nil
+		return &market.Quote{Price: 100, AsOf: now.Add(-market.QuoteMaxAge - time.Minute), ObservedAt: now.Add(-market.QuoteMaxAge - time.Minute)}, nil
 	}
 	d := kernel.Decision{Symbol: "SOLUSDT", Action: "open_long", Confidence: 90, Leverage: 3, PositionSizeUSD: 1000, StopLoss: 97, TakeProfit: 112}
 	if _, err := at.prepareOpening(&d, nil); err == nil {
