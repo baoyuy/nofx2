@@ -105,7 +105,17 @@ func getKlinesFor(symbol, interval, exchange string, limit int) ([]Kline, error)
 		return getKlinesFromHyperliquid(symbol, interval, limit)
 	}
 	if binanceFamily(exchange) {
-		return getKlinesFromBinance(symbol, interval, limit)
+		klines, err := getKlinesFromBinance(symbol, interval, limit)
+		if err == nil || !strings.Contains(err.Error(), `"code":-1121`) {
+			return klines, err
+		}
+		// Keep CoinAnk history for recently delisted Binance contracts. Do not
+		// retry scheduler/network failures, which must remain visible upstream.
+		fallback, fallbackErr := getKlinesFromCoinAnk(symbol, interval, "binance", limit)
+		if fallbackErr != nil {
+			return nil, fmt.Errorf("%v; CoinAnk fallback failed: %w", err, fallbackErr)
+		}
+		return fallback, nil
 	}
 	// Multi-timeframe data has always come from Binance via CoinAnk.
 	return getKlinesFromCoinAnk(symbol, interval, "binance", limit)

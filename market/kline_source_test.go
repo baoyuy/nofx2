@@ -65,3 +65,22 @@ func TestPrimaryCandleEmptyResponseIsDistinctFromFetchError(t *testing.T) {
 		t.Fatalf("empty response misclassified: %v", err)
 	}
 }
+
+func TestInvalidBinanceSymbolRetainsCoinAnkHistory(t *testing.T) {
+	var hosts []string
+	withKlineTransport(t, quoteTransport(func(r *http.Request) (*http.Response, error) {
+		hosts = append(hosts, r.URL.Host)
+		status, body := 200, `{"success":true,"data":[[1796773500000,1796774399999,0.037,0.038,0.039,0.036,1000,38,20]]}`
+		if r.URL.Host == "fapi.binance.com" {
+			status, body = 400, `{"code":-1121,"msg":"Invalid symbol."}`
+		}
+		return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
+	}))
+	candles, err := getKlinesFor("HISTORYUSDT", "15m", "binance_paper", 200)
+	if err != nil || len(candles) != 1 || candles[0].Close != 0.038 {
+		t.Fatalf("historical fallback: candles=%+v err=%v", candles, err)
+	}
+	if len(hosts) != 2 || hosts[0] != "fapi.binance.com" || hosts[1] != "api.coinank.com" {
+		t.Fatalf("unexpected fallback path: %v", hosts)
+	}
+}
