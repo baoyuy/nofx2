@@ -1,6 +1,7 @@
 package trader
 
 import (
+	"errors"
 	"math"
 	"nofx/kernel"
 	"nofx/market"
@@ -65,6 +66,27 @@ func TestSizeOpeningBookBudgetsAndInvalidValues(t *testing.T) {
 	}
 	if math.Abs(d.RiskUSD-5) > 1e-8 {
 		t.Fatalf("remaining portfolio risk not enforced: %f", d.RiskUSD)
+	}
+}
+
+func TestSizeOpeningDistinguishesPolicyBlocksFromInvalidConfiguration(t *testing.T) {
+	r := store.RiskControlConfig{MaxMarginUsage: 0.5, MinRiskRewardRatio: 2}
+	poorPlan := kernel.Decision{
+		Symbol: "SOLUSDT", Action: "open_long", Leverage: 10,
+		PositionSizeUSD: 300, StopLoss: 98, TakeProfit: 103,
+	}
+	if err := sizeOpening(&poorPlan, r, 1000, 1000, 0, 0, 100, false); err == nil || !isTradeActionBlocked(err) {
+		t.Fatalf("poor reward/risk should be recorded as a policy block: %v", err)
+	}
+
+	invalidConfig := r
+	invalidConfig.MaxMarginUsage = 0
+	validPlan := kernel.Decision{
+		Symbol: "SOLUSDT", Action: "open_long", Leverage: 10,
+		PositionSizeUSD: 300, StopLoss: 98, TakeProfit: 108,
+	}
+	if err := sizeOpening(&validPlan, invalidConfig, 1000, 1000, 0, 0, 100, false); err == nil || isTradeActionBlocked(err) {
+		t.Fatalf("invalid margin configuration should remain an execution/configuration error: %v", err)
 	}
 }
 
@@ -171,6 +193,42 @@ func TestPrepareOpeningUsesPrimaryATRAndPortfolioStops(t *testing.T) {
 	d := kernel.Decision{Symbol: "SOLUSDT", Action: "open_long", Confidence: 90, Leverage: 3, PositionSizeUSD: 1000, StopLoss: 97, TakeProfit: 112}
 	if _, err := at.prepareOpening(&d, nil); err == nil {
 		t.Fatal("stale execution quote admitted")
+	}
+}
+
+func TestOpeningCandlesRetryOnlyOnEmptyPrimaryTimeframe(t *testing.T) {
+	oldCandles, oldWait := openingCandles, openingCandleRetryWait
+	defer func() {
+		openingCandles = oldCandles
+		openingCandleRetryWait = oldWait
+	}()
+
+	calls := 0
+	var waits []time.Duration
+	openingCandleRetryWait = func(delay time.Duration) { waits = append(waits, delay) }
+	openingCandles = func(string, string, []string, string, int) (*market.Data, error) {
+		calls++
+		if calls < 3 {
+			return nil, market.ErrPrimaryTimeframeCandlesEmpty
+		}
+		return &market.Data{CurrentPrice: 100}, nil
+	}
+
+	data, err := fetchOpeningCandles("AGTUSDT", "binance_paper", []string{"15m"}, "15m", 60)
+	if err != nil || data == nil || calls != 3 {
+		t.Fatalf("candles=%+v calls=%d err=%v", data, calls, err)
+	}
+	if len(waits) != 2 || waits[0] != time.Second || waits[1] != 2*time.Second {
+		t.Fatalf("retry delays = %v", waits)
+	}
+
+	calls = 0
+	openingCandles = func(string, string, []string, string, int) (*market.Data, error) {
+		calls++
+		return nil, errors.New("provider timeout")
+	}
+	if _, err := fetchOpeningCandles("AGTUSDT", "binance_paper", []string{"15m"}, "15m", 60); err == nil || calls != 1 {
+		t.Fatalf("fetch error should not retry: calls=%d err=%v", calls, err)
 	}
 }
 

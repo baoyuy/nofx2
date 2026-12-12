@@ -42,6 +42,11 @@ func NormalizeFor(symbol, exchange string) string {
 	if !strings.HasSuffix(s, "USDT") {
 		s += "USDT"
 	}
+	// Older static strategies used the unscaled PEPE ticker. Binance USDT-M
+	// lists that contract as 1000PEPEUSDT.
+	if s == "PEPEUSDT" {
+		return "1000PEPEUSDT"
+	}
 	return s
 }
 

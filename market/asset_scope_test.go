@@ -18,6 +18,17 @@ func TestAssetScopeIncludesETFsWithoutChangingExchangeSymbols(t *testing.T) {
 	}
 }
 
+func TestBinanceNormalizesLegacyPepeSymbolToListedPerpetual(t *testing.T) {
+	for _, exchange := range []string{"binance", "binance_paper"} {
+		if got := NormalizeFor("PEPEUSDT", exchange); got != "1000PEPEUSDT" {
+			t.Errorf("NormalizeFor(PEPEUSDT, %s) = %s, want 1000PEPEUSDT", exchange, got)
+		}
+		if got := NormalizeFor("1000PEPEUSDT", exchange); got != "1000PEPEUSDT" {
+			t.Errorf("NormalizeFor(1000PEPEUSDT, %s) = %s, want 1000PEPEUSDT", exchange, got)
+		}
+	}
+}
+
 // The exchange's own metadata decides the scope; the name list is only the
 // fallback. Before this, a crypto-only scope let most Binance stock and
 // commodity contracts through because they are not in the name list.

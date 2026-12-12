@@ -75,6 +75,7 @@ export interface DecisionAction {
   order_id: number
   timestamp: string
   success: boolean
+  blocked?: boolean
   error?: string
 }
 

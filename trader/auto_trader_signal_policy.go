@@ -6,6 +6,7 @@ import (
 
 	"nofx/kernel"
 	"nofx/logger"
+	"nofx/trader/binance"
 	"nofx/trader/types"
 )
 
@@ -63,19 +64,35 @@ func (at *AutoTrader) closeUnprotectedPosition(symbol, side string, quantity flo
 }
 
 func (at *AutoTrader) emergencyClosePositionAndVerify(symbol, side string, quantity float64) error {
+	if side != "long" && side != "short" {
+		return fmt.Errorf("unknown position direction: %s", side)
+	}
 	var lastErr error
 	for attempt := 1; attempt <= 3; attempt++ {
 		var err error
-		if side == "long" {
-			_, err = at.trader.CloseLong(symbol, quantity)
-		} else if side == "short" {
-			_, err = at.trader.CloseShort(symbol, quantity)
+		var order map[string]interface{}
+		pt, paper := at.trader.(*binance.PaperTrader)
+		if paper {
+			var ev binance.PaperCloseEvent
+			ev, err = pt.CloseEmergency(symbol, side, quantity)
+			if err == nil && at.store != nil {
+				// A failed database write must never trigger another market order.
+				if saveErr := at.persistPaperClose(pt, ev); saveErr != nil {
+					logger.Warnf("[Paper] Emergency close %s queued for retry: %v", ev.OrderID, saveErr)
+				}
+			}
+		} else if side == "long" {
+			order, err = at.trader.CloseLong(symbol, quantity)
 		} else {
-			return fmt.Errorf("unknown position direction: %s", side)
+			order, err = at.trader.CloseShort(symbol, quantity)
 		}
 		if err != nil {
 			lastErr = err
 		} else {
+			if !paper {
+				at.recordAndConfirmOrder(order, symbol, "close_"+side, quantity, 0, 0, 0)
+			}
+
 			positions, err := getFreshPositions(at.trader)
 			if err != nil {
 				lastErr = fmt.Errorf("verify flat position: %w", err)

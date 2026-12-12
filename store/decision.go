@@ -95,6 +95,7 @@ type DecisionAction struct {
 	OrderID    int64     `json:"order_id"`
 	Timestamp  time.Time `json:"timestamp"`
 	Success    bool      `json:"success"`
+	Blocked    bool      `json:"blocked,omitempty"`
 	Error      string    `json:"error"`
 }
 

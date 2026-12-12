@@ -62,9 +62,6 @@ func (p *PaperTrader) ApplyProfitProtection(expected PaperProfitPosition, mark, 
 		}
 		_, event := p.closeLocked(pos.Symbol, pos.Side, 0, fill, "profit_protection")
 		p.state.PendingCloses = append(p.state.PendingCloses, event)
-		if n := len(p.state.PendingCloses); n > paperMaxPendingCloses {
-			p.state.PendingCloses = p.state.PendingCloses[n-paperMaxPendingCloses:]
-		}
 		return actualStop, true, p.saveLocked()
 	}
 	if actualStop == pos.StopLoss {

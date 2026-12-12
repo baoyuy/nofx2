@@ -2,10 +2,14 @@ package trader
 
 import (
 	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
 	"nofx/store"
+	"nofx/trader/binance"
 )
 
 // paperBook is a fake paper venue: GetPositions returns exactly what it holds,
@@ -14,6 +18,86 @@ type paperBook struct {
 	Trader
 	positions []map[string]interface{}
 	err       error
+}
+
+func TestPaperReconcileRecordsQueuedCloseBeforeClosingPositionRows(t *testing.T) {
+	baseDir := t.TempDir()
+	dbPath := filepath.Join(baseDir, "data.db")
+	t.Setenv("DB_PATH", dbPath)
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	const accountID = "reconcile-pending-close-test"
+	entryTime := time.Now().Add(-time.Minute).UnixMilli()
+	position := &store.TraderPosition{
+		TraderID: "trader-1", ExchangeID: accountID, ExchangeType: binance.PaperExchangeType,
+		Symbol: "BTCUSDT", Side: "LONG", Quantity: 2, EntryPrice: 100,
+		EntryOrderID: "open-1", EntryTime: entryTime, Fee: 0.2,
+	}
+	if err := st.Position().Create(position); err != nil {
+		t.Fatal(err)
+	}
+
+	stateDir := filepath.Join(baseDir, "paper")
+	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	closeTime := time.Now().UTC().Add(time.Second).Format(time.RFC3339Nano)
+	state := fmt.Sprintf(`{"initial_balance":1000,"wallet_balance":999.6,"positions":{},"leverage":{},"orders":[],"closed":[],"pending_closes":[{"order_id":"2001","symbol":"BTCUSDT","side":"long","quantity":2,"entry_price":100,"exit_price":99.5,"fee":0.1,"leverage":5,"reason":"stop_loss","time":%q}],"next_order_id":2002}`, closeTime)
+	statePath := filepath.Join(stateDir, accountID+".json")
+	if err := os.WriteFile(statePath, []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	pt, err := binance.GetPaperTrader(accountID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pendingEvents := pt.PendingCloseEvents()
+	if len(pendingEvents) != 1 {
+		t.Fatalf("expected one persisted close event, got %+v", pendingEvents)
+	}
+	pendingClose := pendingEvents[0]
+	at := &AutoTrader{
+		id: "trader-1", exchangeID: accountID, exchange: binance.PaperExchangeType,
+		store: st, trader: pt,
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := at.recordPaperCloses(pt); err == nil || len(pt.PendingCloseEvents()) != 1 {
+		t.Fatalf("failed database write should retain the queued close for retry: err=%v pending=%+v", err, pt.PendingCloseEvents())
+	}
+	st, err = store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at.store = st
+	if err := at.reconcilePaperPositions(); err != nil {
+		t.Fatal(err)
+	}
+	if pending := pt.PendingCloseEvents(); len(pending) != 0 {
+		t.Fatalf("successfully recorded close should be acknowledged: %+v", pending)
+	}
+	if err := at.persistPaperClose(pt, pendingClose); err != nil {
+		t.Fatalf("replaying an already committed close should be idempotent: %v", err)
+	}
+
+	orders, err := st.Order().GetTraderOrders("trader-1", 10)
+	if err != nil || len(orders) != 1 || orders[0].OrderAction != "close_long" || orders[0].Status != "FILLED" {
+		t.Fatalf("queued close order was not persisted before reconcile: orders=%+v err=%v", orders, err)
+	}
+	fills, err := st.Order().GetOrderFills("trader-1", orders[0].ID)
+	if err != nil || len(fills) != 1 || fills[0].Price != 99.5 || fills[0].RealizedPnL != -1 {
+		t.Fatalf("queued close fill was not persisted: fills=%+v err=%v", fills, err)
+	}
+	closed, err := st.Position().GetClosedPositions("trader-1", 10)
+	if err != nil || len(closed) != 1 || closed[0].ExitPrice != 99.5 || closed[0].RealizedPnL != -1 || closed[0].CloseReason != "sync" {
+		t.Fatalf("reconciler replaced the real close data: positions=%+v err=%v", closed, err)
+	}
 }
 
 func (p *paperBook) GetPositions() ([]map[string]interface{}, error) {

@@ -61,7 +61,8 @@ func TestPrimaryCandleEmptyResponseIsDistinctFromFetchError(t *testing.T) {
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(`[]`))}, nil
 	}))
 	_, err := GetWithTimeframesFor("EMPTYUSDT", "binance", []string{"15m"}, "15m", 60)
-	if err == nil || !strings.Contains(err.Error(), "K-line data is empty") || errors.Is(err, apischeduler.ErrQueueTimeout) {
+	if err == nil || !strings.Contains(err.Error(), "K-line data is empty") ||
+		!errors.Is(err, ErrPrimaryTimeframeCandlesEmpty) || errors.Is(err, apischeduler.ErrQueueTimeout) {
 		t.Fatalf("empty response misclassified: %v", err)
 	}
 }

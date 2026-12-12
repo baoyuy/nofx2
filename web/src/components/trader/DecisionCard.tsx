@@ -102,7 +102,26 @@ function ActionCard({ action, language, onSymbolClick }: { action: DecisionActio
           )}
           <div
             className="w-2 h-2 rounded-full"
-            style={{ background: action.success ? '#2E8B57' : '#D6433A' }}
+            title={
+              action.blocked
+                ? language === 'zh'
+                  ? '策略或风控拦截'
+                  : 'Blocked by strategy or risk controls'
+                : action.success
+                  ? language === 'zh'
+                    ? '已执行'
+                    : 'Executed'
+                  : language === 'zh'
+                    ? '执行失败'
+                    : 'Execution failed'
+            }
+            style={{
+              background: action.blocked
+                ? '#D88A24'
+                : action.success
+                  ? '#2E8B57'
+                  : '#D6433A',
+            }}
           />
         </div>
       </div>
@@ -215,12 +234,17 @@ function ActionCard({ action, language, onSymbolClick }: { action: DecisionActio
         <div
           className="mt-3 rounded-sm p-2 text-xs wrap-break-word"
           style={{
-            background: 'rgba(214, 67, 58, 0.1)',
-            border: '1px solid rgba(214, 67, 58, 0.3)',
-            color: '#D6433A',
+            background: action.blocked
+              ? 'rgba(216, 138, 36, 0.1)'
+              : 'rgba(214, 67, 58, 0.1)',
+            border: action.blocked
+              ? '1px solid rgba(216, 138, 36, 0.3)'
+              : '1px solid rgba(214, 67, 58, 0.3)',
+            color: action.blocked ? '#A9660B' : '#D6433A',
           }}
         >
-          ❌ {formatRequestError(action.error, language)}
+          {action.blocked ? '🛡️' : '❌'}{' '}
+          {formatRequestError(action.error, language)}
         </div>
       )}
     </div>

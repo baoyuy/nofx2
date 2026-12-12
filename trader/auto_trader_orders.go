@@ -64,13 +64,13 @@ func (at *AutoTrader) executeOpenLongWithRecord(decision *kernel.Decision, actio
 
 	// [CODE ENFORCED] Check max positions limit
 	if err := at.enforceMaxPositions(len(positions)); err != nil {
-		return err
+		return markTradeActionBlocked(err)
 	}
 
 	// Check if there's already a position in the same symbol and direction
 	for _, pos := range positions {
 		if pos["symbol"] == decision.Symbol && pos["side"] == "long" {
-			return fmt.Errorf("❌ %s already has long position, close it first", decision.Symbol)
+			return markTradeActionBlocked(fmt.Errorf("❌ %s already has long position, close it first", decision.Symbol))
 		}
 	}
 
@@ -154,13 +154,13 @@ func (at *AutoTrader) executeOpenShortWithRecord(decision *kernel.Decision, acti
 
 	// [CODE ENFORCED] Check max positions limit
 	if err := at.enforceMaxPositions(len(positions)); err != nil {
-		return err
+		return markTradeActionBlocked(err)
 	}
 
 	// Check if there's already a position in the same symbol and direction
 	for _, pos := range positions {
 		if pos["symbol"] == decision.Symbol && pos["side"] == "short" {
-			return fmt.Errorf("❌ %s already has short position, close it first", decision.Symbol)
+			return markTradeActionBlocked(fmt.Errorf("❌ %s already has short position, close it first", decision.Symbol))
 		}
 	}
 

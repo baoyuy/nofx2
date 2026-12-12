@@ -2,6 +2,7 @@ package market
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -14,6 +15,10 @@ import (
 	"sync"
 	"time"
 )
+
+// ErrPrimaryTimeframeCandlesEmpty reports a successful candle request with no
+// rows for the configured primary timeframe.
+var ErrPrimaryTimeframeCandlesEmpty = errors.New("primary timeframe candle data is empty")
 
 // FundingRateCache is the funding rate cache structure
 // Binance Funding Rate only updates every 8 hours, using 1-hour cache can significantly reduce API calls
@@ -227,7 +232,7 @@ func GetWithTimeframesFor(symbol, exchange string, timeframes []string, primaryT
 
 	// If the provider returned no primary candles, report empty data separately
 	if len(primaryKlines) == 0 {
-		return nil, fmt.Errorf("Primary timeframe %s K-line data is empty", primaryTimeframe)
+		return nil, fmt.Errorf("Primary timeframe %s K-line data is empty: %w", primaryTimeframe, ErrPrimaryTimeframeCandlesEmpty)
 	}
 
 	// Retain stale candles for position management, but never permit an opening

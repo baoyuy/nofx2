@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -82,6 +83,31 @@ func (s *PositionStore) ReconcileOpenPositionsWithLive(exchangeID string, liveQt
 			} else {
 				remaining[key] = live - row.Quantity
 			}
+			continue
+		}
+
+		recovered, err := s.recoverCloseFromFills(row)
+		if err != nil {
+			logger.Infof("  ⚠️ Reconcile: failed to recover fills for position %d (%s %s): %v", row.ID, row.Symbol, row.Side, err)
+			continue
+		}
+		if recovered != nil {
+			exitPrice, exitTime, exitOrderID := recovered.exitPrice, recovered.exitTime, recovered.exitOrderID
+			closedBefore := math.Max(0, row.EntryQuantity-row.Quantity)
+			if row.EntryQuantity <= 0 {
+				closedBefore = 0
+			}
+			if row.ExitPrice > 0 && closedBefore > 0 {
+				exitPrice = (row.ExitPrice*closedBefore + recovered.exitPrice*recovered.quantity) / (closedBefore + recovered.quantity)
+			}
+			if err := s.ClosePositionFully(row.ID, exitPrice, exitOrderID, exitTime,
+				row.RealizedPnL+recovered.realizedPnL, row.Fee+recovered.fee, "reconcile_fill"); err != nil {
+				logger.Infof("  ⚠️ Reconcile: failed to close position %d from fills (%s %s): %v", row.ID, row.Symbol, row.Side, err)
+				continue
+			}
+			closed++
+			logger.Infof("  🧾 Reconcile: closed %s %s row %d from fills (exit %.8f, accumulated PnL %.2f)",
+				row.Symbol, row.Side, row.ID, exitPrice, row.RealizedPnL+recovered.realizedPnL)
 			continue
 		}
 

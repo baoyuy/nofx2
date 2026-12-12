@@ -380,6 +380,7 @@ func (at *AutoTrader) runCycle() error {
 
 		if reason := at.tradeThrottleReason(d, ctx); reason != "" {
 			at.logWarnf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason)
+			actionRecord.Blocked = true
 			actionRecord.Error = reason
 			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🧊 %s %s blocked: %s", d.Symbol, d.Action, reason))
 			record.Decisions = append(record.Decisions, actionRecord)
@@ -388,6 +389,7 @@ func (at *AutoTrader) runCycle() error {
 		if at.strategyEngine != nil {
 			if reason := at.strategyEngine.OpenBlockReason(d, ctx); reason != "" {
 				at.logWarnf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason)
+				actionRecord.Blocked = true
 				actionRecord.Error = reason
 				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🛑 %s %s blocked: %s", d.Symbol, d.Action, reason))
 				record.Decisions = append(record.Decisions, actionRecord)
@@ -395,9 +397,15 @@ func (at *AutoTrader) runCycle() error {
 			}
 		}
 		if err := at.executeDecisionWithRecord(&d, &actionRecord); err != nil {
-			at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
 			actionRecord.Error = err.Error()
-			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
+			if isTradeActionBlocked(err) {
+				actionRecord.Blocked = true
+				at.logWarnf("🛡️ %s %s blocked: %v", d.Symbol, d.Action, err)
+				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("🛡️ %s %s blocked: %v", d.Symbol, d.Action, err))
+			} else {
+				at.logErrorf("❌ Failed to execute decision (%s %s): %v", d.Symbol, d.Action, err)
+				record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("❌ %s %s failed: %v", d.Symbol, d.Action, err))
+			}
 		} else {
 			actionRecord.Success = true
 			record.ExecutionLog = append(record.ExecutionLog, fmt.Sprintf("✓ %s %s succeeded", d.Symbol, d.Action))

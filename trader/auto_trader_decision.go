@@ -63,14 +63,14 @@ func summarizeDecisionExecution(record *store.DecisionRecord) {
 			continue
 		}
 		attempted++
-		if !action.Success {
+		if !action.Success && !action.Blocked {
 			failed++
 		}
 	}
 	if failed > 0 {
 		record.Success = false
 		if record.ErrorMessage == "" {
-			record.ErrorMessage = fmt.Sprintf("%d of %d trade actions failed or were blocked", failed, attempted)
+			record.ErrorMessage = fmt.Sprintf("%d of %d trade actions failed", failed, attempted)
 		}
 	}
 }
@@ -335,7 +335,7 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 		orderID = fmt.Sprintf("%v", v)
 	}
 
-	if orderID == "" || orderID == "0" {
+	if orderID == "" || orderID == "0" || orderResult["orderId"] == nil {
 		logger.Infof("  ⚠️ Order ID is empty, skipping record")
 		return
 	}
@@ -390,6 +390,11 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 				}
 				logger.Infof("  ✅ Order filled: avgPrice=%.6f, qty=%.6f, fee=%.6f", actualPrice, actualQty, fee)
 
+				if !finitePositive(actualPrice) || !finitePositive(actualQty) {
+					logger.Warnf("Missing fill price or quantity for %s order %s", symbol, orderID)
+					return
+				}
+
 				// Update order status to FILLED
 				if err := at.store.Order().UpdateOrderStatus(orderRecord.ID, "FILLED", actualQty, actualPrice, fee); err != nil {
 					logger.Infof("  ⚠️ Failed to update order status: %v", err)
@@ -408,6 +413,12 @@ func (at *AutoTrader) recordAndConfirmOrder(orderResult map[string]interface{}, 
 			}
 		}
 		time.Sleep(500 * time.Millisecond)
+	}
+
+	// Emergency closes have no indicative price. Never book them at zero.
+	if !finitePositive(actualPrice) {
+		logger.Warnf("Missing fill confirmation for %s order %s", symbol, orderID)
+		return
 	}
 
 	// Normalize symbol for position record consistency

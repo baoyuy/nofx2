@@ -104,6 +104,49 @@ func TestReconcileClosesZombiesKeepsLiveAndTrims(t *testing.T) {
 	}
 }
 
+func TestReconcileUsesClosingFillsInsteadOfEntryPriceFallback(t *testing.T) {
+	st := newReconcileTestStore(t)
+	const exchangeID = "paper-account"
+	entryTime := time.Now().Add(-time.Hour).UnixMilli()
+	positionID := openRow(t, st, "trader-1", exchangeID, "BANUSDT", "LONG", 2, 0, entryTime)
+	if err := st.Position().db.Model(&TraderPosition{}).Where("id = ?", positionID).Update("fee", 0.03).Error; err != nil {
+		t.Fatal(err)
+	}
+
+	filledAt := entryTime + 2_000
+	closeOrder := &TraderOrder{
+		TraderID: "trader-1", ExchangeID: exchangeID, ExchangeType: "binance_paper",
+		ExchangeOrderID: "close-1", Symbol: "BANUSDT", Side: "SELL", PositionSide: "LONG",
+		Type: "MARKET", Quantity: 2, Status: "FILLED", FilledQuantity: 2,
+		AvgFillPrice: 99.8, Commission: 0.07, OrderAction: "close_long",
+		CreatedAt: filledAt, UpdatedAt: filledAt, FilledAt: filledAt,
+	}
+	if err := st.Order().CreateOrder(closeOrder); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Order().CreateFill(&TraderFill{
+		TraderID: "trader-1", ExchangeID: exchangeID, ExchangeType: "binance_paper",
+		OrderID: closeOrder.ID, ExchangeOrderID: closeOrder.ExchangeOrderID, ExchangeTradeID: "trade-1",
+		Symbol: "BANUSDT", Side: "SELL", Price: 99.8, Quantity: 2, QuoteQuantity: 199.6,
+		Commission: 0.07, CommissionAsset: "USDT", RealizedPnL: -0.4, CreatedAt: filledAt,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := st.Position().ReconcileOpenPositionsWithLive(exchangeID, map[string]float64{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var position TraderPosition
+	if err := st.Position().db.First(&position, positionID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if position.Status != "CLOSED" || position.ExitPrice != 99.8 || position.RealizedPnL != -0.4 ||
+		position.Fee != 0.1 || position.ExitTime != filledAt || position.ExitOrderID != "close-1" || position.CloseReason != "reconcile_fill" {
+		t.Fatalf("position should preserve the closing fill data, got %+v", position)
+	}
+}
+
 func TestReconcileNoOpenRowsIsNoop(t *testing.T) {
 	st := newReconcileTestStore(t)
 	closed, err := st.Position().ReconcileOpenPositionsWithLive("ex-empty", map[string]float64{})

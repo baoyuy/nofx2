@@ -1,9 +1,11 @@
 package trader
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"nofx/kernel"
+	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
 	"strings"
@@ -12,6 +14,28 @@ import (
 
 var openingCandles = market.GetWithTimeframesFor
 var openingQuote = market.GetReferenceQuote
+var openingCandleRetryWait = time.Sleep
+
+var openingCandleRetryDelays = []time.Duration{
+	time.Second,
+	2 * time.Second,
+	3 * time.Second,
+	3 * time.Second,
+}
+
+func fetchOpeningCandles(symbol, exchange string, timeframes []string, primaryTimeframe string, count int) (*market.Data, error) {
+	for attempt := 0; ; attempt++ {
+		data, err := openingCandles(symbol, exchange, timeframes, primaryTimeframe, count)
+		if !errors.Is(err, market.ErrPrimaryTimeframeCandlesEmpty) || attempt >= len(openingCandleRetryDelays) {
+			return data, err
+		}
+
+		delay := openingCandleRetryDelays[attempt]
+		logger.Infof("⚠️ Primary %s candles are empty for %s, retrying in %s (%d/%d)",
+			primaryTimeframe, symbol, delay, attempt+1, len(openingCandleRetryDelays))
+		openingCandleRetryWait(delay)
+	}
+}
 
 // entrySlipAllowance is the adverse entry move the quote-time reward/risk check
 // must survive. The quote is not a fill: a plan that only clears the configured
@@ -73,15 +97,15 @@ func sizeOpening(d *kernel.Decision, r store.RiskControlConfig, equity, availabl
 	if !signalManaged {
 		reward := math.Abs(d.TakeProfit-price)/price - cost
 		if reward <= 0 || reward/riskPerDollar < r.MinRiskRewardRatio {
-			return fmt.Errorf("net reward/risk %.3f below configured %.3f after costs", reward/riskPerDollar, r.MinRiskRewardRatio)
+			return markTradeActionBlocked(fmt.Errorf("net reward/risk %.3f below configured %.3f after costs", reward/riskPerDollar, r.MinRiskRewardRatio))
 		}
 		// The quote is not a fill. Require the plan to keep the configured
 		// ratio even at an adverse entry, so a plan that would fail the
 		// post-fill re-check is refused BEFORE any order is placed rather than
 		// opened and emergency-closed.
 		if worst := worstEntryRatio(price, d.StopLoss, d.TakeProfit, cost, d.Action == "open_short"); worst < r.MinRiskRewardRatio {
-			return fmt.Errorf("net reward/risk %.3f at quote falls to %.3f after %.2f%% entry slippage, below configured %.3f; widen the target or tighten the stop",
-				reward/riskPerDollar, worst, entrySlipAllowance*100, r.MinRiskRewardRatio)
+			return markTradeActionBlocked(fmt.Errorf("net reward/risk %.3f at quote falls to %.3f after %.2f%% entry slippage, below configured %.3f; widen the target or tighten the stop",
+				reward/riskPerDollar, worst, entrySlipAllowance*100, r.MinRiskRewardRatio))
 		}
 	}
 	marginCap := r.MaxMarginUsage
@@ -90,14 +114,14 @@ func sizeOpening(d *kernel.Decision, r store.RiskControlConfig, equity, availabl
 	}
 	free := math.Min(available, equity*marginCap-usedMargin)
 	if free <= 0 {
-		return fmt.Errorf("book margin limit reached")
+		return markTradeActionBlocked(fmt.Errorf("book margin limit reached"))
 	}
 	capSize := free / (marginOverheadFactor/float64(d.Leverage) + takerFeeRate) * positionSizeSafetyFactor
 	if !signalManaged {
 		perTrade := equity * positiveBudget(r.MaxTradeRiskPct, 1) / 100
 		remaining := equity*positiveBudget(r.MaxPortfolioRiskPct, 4)/100 - bookRisk
 		if remaining <= 0 {
-			return fmt.Errorf("portfolio stop-risk budget exhausted")
+			return markTradeActionBlocked(fmt.Errorf("portfolio stop-risk budget exhausted"))
 		}
 		capSize = math.Min(capSize, math.Min(perTrade, remaining)/riskPerDollar)
 	}
@@ -108,7 +132,7 @@ func sizeOpening(d *kernel.Decision, r store.RiskControlConfig, equity, availabl
 		minimum = math.Max(minimum, 60)
 	}
 	if d.PositionSizeUSD < minimum {
-		return fmt.Errorf("risk-limited size %.2f below minimum order", d.PositionSizeUSD)
+		return markTradeActionBlocked(fmt.Errorf("risk-limited size %.2f below minimum order", d.PositionSizeUSD))
 	}
 	return nil
 }
@@ -126,14 +150,17 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 		}
 		if reason := at.strategyEngine.OpenBlockReason(*d, &kernel.Context{CandidateCoins: coins}); reason != "" {
 			if reason == "symbol no longer in live coin pool" {
-				return nil, fmt.Errorf("symbol no longer in live coin pool: %s removed or expired while AI was analysing; entry skipped, retry with next cycle's pool", d.Symbol)
+				reason = fmt.Sprintf("%s: %s removed or expired while AI was analysing; entry skipped, retry with next cycle's pool", reason, d.Symbol)
 			}
-			return nil, fmt.Errorf("%s", reason)
+			return nil, markTradeActionBlocked(fmt.Errorf("%s", reason))
 		}
 	}
 
-	if d.Confidence < 0 || d.Confidence > 100 || (at.programStableConfig() == nil && d.Confidence < r.MinConfidence) {
-		return nil, fmt.Errorf("confidence %d below configured %d", d.Confidence, r.MinConfidence)
+	if d.Confidence < 0 || d.Confidence > 100 {
+		return nil, fmt.Errorf("confidence %d is outside the valid range", d.Confidence)
+	}
+	if at.programStableConfig() == nil && d.Confidence < r.MinConfidence {
+		return nil, markTradeActionBlocked(fmt.Errorf("confidence %d below configured %d", d.Confidence, r.MinConfidence))
 	}
 	maxLev := r.AltcoinMaxLeverage
 	if isMajorAsset(d.Symbol) {
@@ -149,7 +176,7 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 	if tf == "" {
 		tf = "1h"
 	}
-	md, err := openingCandles(d.Symbol, at.exchange, []string{tf}, tf, 60)
+	md, err := fetchOpeningCandles(d.Symbol, at.exchange, []string{tf}, tf, 60)
 	if err != nil {
 		return nil, fmt.Errorf("primary-timeframe candles: %w", err)
 	}
@@ -159,10 +186,10 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 	}
 	md.SetQuote(quote)
 	if !md.OpeningAllowed(time.Now()) {
-		return nil, fmt.Errorf("execution quote or primary candles stale")
+		return nil, markTradeActionBlocked(fmt.Errorf("execution quote or primary candles stale"))
 	}
 	if err := validateProtectionPrices(d.Action, md.CurrentPrice, d.StopLoss, d.TakeProfit, at.usesSignalManagedExit()); err != nil {
-		return nil, err
+		return nil, markTradeActionBlocked(err)
 	}
 	atr := 0.0
 	if series := md.TimeframeData[tf]; series != nil {
@@ -183,7 +210,7 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 		symbol, _ := p["symbol"].(string)
 		side, _ := p["side"].(string)
 		if symbol == d.Symbol {
-			return nil, fmt.Errorf("symbol already held")
+			return nil, markTradeActionBlocked(fmt.Errorf("symbol already held"))
 		}
 		qty, _ := p["positionAmt"].(float64)
 		qty = math.Abs(qty)
@@ -226,7 +253,7 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 			return nil, e
 		}
 		if reason := accountRiskReason(state, equity, r); reason != "" {
-			return nil, fmt.Errorf("%s", reason)
+			return nil, markTradeActionBlocked(fmt.Errorf("%s", reason))
 		}
 	}
 	at.applyAutopilotFullSizeOpen(d, equity)
@@ -235,7 +262,7 @@ func (at *AutoTrader) prepareOpening(d *kernel.Decision, positions []map[string]
 		return nil, err
 	}
 	if !md.OpeningAllowed(time.Now()) {
-		return nil, fmt.Errorf("execution data expired during account checks")
+		return nil, markTradeActionBlocked(fmt.Errorf("execution data expired during account checks"))
 	}
 	return md, nil
 }

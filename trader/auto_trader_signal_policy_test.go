@@ -3,7 +3,9 @@ package trader
 import (
 	"errors"
 	"math"
+	"path/filepath"
 	"testing"
+	"time"
 
 	"nofx/kernel"
 	"nofx/store"
@@ -204,6 +206,63 @@ func TestEmergencyCloseUsesFreshPositionsAndVerifiesOrderCleanup(t *testing.T) {
 	}
 	if fake.closeCalls != 1 || fake.invalidations != 1 || fake.cancelCalls != 1 {
 		t.Fatalf("calls close=%d invalidate=%d cancel=%d, want 1 each", fake.closeCalls, fake.invalidations, fake.cancelCalls)
+	}
+}
+
+type emergencyCloseFillTrader struct {
+	*emergencyCloseTestTrader
+}
+
+func (t *emergencyCloseFillTrader) CloseLong(string, float64) (map[string]interface{}, error) {
+	t.closeCalls++
+	t.positions = nil
+	return map[string]interface{}{"orderId": int64(9001)}, nil
+}
+
+func (t *emergencyCloseFillTrader) GetOrderStatus(string, string) (map[string]interface{}, error) {
+	return map[string]interface{}{
+		"status":      "FILLED",
+		"avgPrice":    99.5,
+		"executedQty": 2.0,
+		"commission":  0.0995,
+	}, nil
+}
+
+func TestEmergencyCloseRecordsOrderFillAndClosedPosition(t *testing.T) {
+	st, err := store.New(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+
+	openedAt := time.Now().UTC().Add(-time.Minute).UnixMilli()
+	if err := st.Position().Create(&store.TraderPosition{
+		TraderID: "trader-1", ExchangeID: "paper-1", ExchangeType: "binance_paper",
+		Symbol: "BTCUSDT", Side: "LONG", Quantity: 2, EntryPrice: 100,
+		EntryOrderID: "open-1", EntryTime: openedAt, Fee: 0.1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	fake := &emergencyCloseFillTrader{emergencyCloseTestTrader: &emergencyCloseTestTrader{}}
+	at := &AutoTrader{
+		trader: fake, store: st, id: "trader-1", exchangeID: "paper-1", exchange: "binance_paper",
+	}
+	if err := at.emergencyClosePositionAndVerify("BTCUSDT", "long", 2); err != nil {
+		t.Fatalf("emergency close failed: %v", err)
+	}
+
+	orders, err := st.Order().GetTraderOrders("trader-1", 10)
+	if err != nil || len(orders) != 1 || orders[0].OrderAction != "close_long" || orders[0].Status != "FILLED" {
+		t.Fatalf("close order not recorded: orders=%+v err=%v", orders, err)
+	}
+	fills, err := st.Order().GetOrderFills("trader-1", orders[0].ID)
+	if err != nil || len(fills) != 1 || fills[0].Price != 99.5 || fills[0].Quantity != 2 {
+		t.Fatalf("close fill not recorded: fills=%+v err=%v", fills, err)
+	}
+	closed, err := st.Position().GetClosedPositions("trader-1", 10)
+	if err != nil || len(closed) != 1 || closed[0].ExitPrice != 99.5 || closed[0].RealizedPnL != -1 {
+		t.Fatalf("position not closed with fill PnL: positions=%+v err=%v", closed, err)
 	}
 }
 

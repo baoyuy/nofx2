@@ -3,6 +3,7 @@ package binance
 import (
 	"fmt"
 	"nofx/logger"
+	"nofx/trader/types"
 	"strconv"
 	"time"
 )
@@ -111,9 +112,24 @@ func (p *PaperTrader) open(symbol, side string, quantity float64, leverage int) 
 }
 
 func (p *PaperTrader) closeManual(symbol, side string, quantity float64) (map[string]interface{}, error) {
+	order, _, err := p.closeMarket(symbol, side, quantity, "manual")
+	if err != nil {
+		return nil, err
+	}
+	return map[string]interface{}{"orderId": order.OrderID, "symbol": symbol, "status": "FILLED"}, nil
+}
+
+// CloseEmergency keeps the execution in the simulator's pending queue until
+// the database has committed it, even if the process exits between the two.
+func (p *PaperTrader) CloseEmergency(symbol, side string, quantity float64) (PaperCloseEvent, error) {
+	_, event, err := p.closeMarket(symbol, side, quantity, "emergency")
+	return event, err
+}
+
+func (p *PaperTrader) closeMarket(symbol, side string, quantity float64, reason string) (paperOrder, PaperCloseEvent, error) {
 	mark, err := p.price(symbol, true)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get market price: %w", err)
+		return paperOrder{}, PaperCloseEvent{}, fmt.Errorf("failed to get market price: %w", err)
 	}
 	fill := mark * (1 - paperSlippageRate)
 	if side == "short" {
@@ -123,13 +139,30 @@ func (p *PaperTrader) closeManual(symbol, side string, quantity float64) (map[st
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if _, ok := p.state.Positions[paperKey(symbol, side)]; !ok {
-		return nil, fmt.Errorf("no %s position found for %s", side, symbol)
+		return paperOrder{}, PaperCloseEvent{}, fmt.Errorf("no %s position found for %s", side, symbol)
 	}
-	order, _ := p.closeLocked(symbol, side, quantity, fill, "manual")
+	key := paperKey(symbol, side)
+	positionBefore := *p.state.Positions[key]
+	walletBefore := p.state.WalletBalance
+	nextOrderIDBefore := p.state.NextOrderID
+	ordersBefore := append([]paperOrder(nil), p.state.Orders...)
+	closedBefore := append([]types.ClosedPnLRecord(nil), p.state.Closed...)
+	pendingBefore := append([]PaperCloseEvent(nil), p.state.PendingCloses...)
+	order, event := p.closeLocked(symbol, side, quantity, fill, reason)
+	if reason == "emergency" {
+		p.state.PendingCloses = append(p.state.PendingCloses, event)
+	}
 	if err := p.saveLocked(); err != nil {
 		logger.Warnf("⚠️ [Paper] Failed to save state: %v", err)
+		p.state.Positions[key] = &positionBefore
+		p.state.WalletBalance = walletBefore
+		p.state.NextOrderID = nextOrderIDBefore
+		p.state.Orders = ordersBefore
+		p.state.Closed = closedBefore
+		p.state.PendingCloses = pendingBefore
+		return paperOrder{}, PaperCloseEvent{}, fmt.Errorf("save paper close state: %w", err)
 	}
-	return map[string]interface{}{"orderId": order.OrderID, "symbol": symbol, "status": "FILLED"}, nil
+	return order, event, nil
 }
 
 // closeLocked closes quantity (0 = all) at fill price. Caller holds p.mu and

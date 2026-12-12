@@ -9,8 +9,6 @@ import (
 	"time"
 )
 
-const paperMaxPendingCloses = 200
-
 func closedRecord(pos *paperPosition, qty, exit, pnl, fee float64, orderID, reason string, at time.Time) types.ClosedPnLRecord {
 	return types.ClosedPnLRecord{
 		Symbol: pos.Symbol, Side: pos.Side, EntryPrice: pos.EntryPrice, ExitPrice: exit,
@@ -47,9 +45,6 @@ func (p *PaperTrader) checkTriggers() {
 		}
 		_, event := p.closeLocked(pos.Symbol, pos.Side, 0, fill, reason)
 		p.state.PendingCloses = append(p.state.PendingCloses, event)
-		if n := len(p.state.PendingCloses); n > paperMaxPendingCloses {
-			p.state.PendingCloses = p.state.PendingCloses[n-paperMaxPendingCloses:]
-		}
 		changed = true
 	}
 	if changed {
@@ -98,6 +93,45 @@ func (p *PaperTrader) DrainCloseEvents() []PaperCloseEvent {
 		logger.Warnf("⚠️ [Paper] Failed to save state: %v", err)
 	}
 	return events
+}
+
+// PendingCloseEvents returns a snapshot of simulated closes without removing
+// them. Callers acknowledge the events only after their durable work succeeds.
+func (p *PaperTrader) PendingCloseEvents() []PaperCloseEvent {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]PaperCloseEvent(nil), p.state.PendingCloses...)
+}
+
+// AcknowledgeCloseEvents removes the supplied paper close events after their
+// durable records have been written.
+func (p *PaperTrader) AcknowledgeCloseEvents(orderIDs []string) error {
+	if len(orderIDs) == 0 {
+		return nil
+	}
+	acknowledged := make(map[string]struct{}, len(orderIDs))
+	for _, orderID := range orderIDs {
+		acknowledged[orderID] = struct{}{}
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	previous := p.state.PendingCloses
+	remaining := make([]PaperCloseEvent, 0, len(previous))
+	for _, event := range previous {
+		if _, ok := acknowledged[event.OrderID]; !ok {
+			remaining = append(remaining, event)
+		}
+	}
+	if len(remaining) == len(previous) {
+		return nil
+	}
+	p.state.PendingCloses = remaining
+	if err := p.saveLocked(); err != nil {
+		p.state.PendingCloses = previous
+		return fmt.Errorf("save acknowledged paper close events: %w", err)
+	}
+	return nil
 }
 
 func (p *PaperTrader) GetBalance() (map[string]interface{}, error) {

@@ -70,6 +70,49 @@ func (p *PaperTrader) expirePrices() {
 
 func near(a, b float64) bool { return math.Abs(a-b) < 1e-6 }
 
+func TestPaperEmergencyCloseSurvivesRestartUntilAcknowledged(t *testing.T) {
+	dir := t.TempDir()
+	pt, _ := newTestPaperTrader(t, dir)
+	if _, err := pt.OpenShort("BTCUSDT", 0.01, 5); err != nil {
+		t.Fatal(err)
+	}
+	statePath := pt.statePath
+	pt.statePath = filepath.Join(dir, "missing", "acct.json")
+	if _, err := pt.CloseEmergency("BTCUSDT", "short", 0.01); err == nil {
+		t.Fatal("close should fail when the simulator state cannot be saved")
+	}
+	if positions, _ := pt.GetPositions(); len(positions) != 1 {
+		t.Fatalf("failed state save should roll the simulator close back: %+v", positions)
+	}
+	pt.statePath = statePath
+	ev, err := pt.CloseEmergency("BTCUSDT", "short", 0.01)
+	if err != nil || ev.Reason != "emergency" || ev.Side != "short" || ev.Fee <= 0 || ev.ExitPrice <= 0 {
+		t.Fatalf("emergency close: %+v err=%v", ev, err)
+	}
+	restarted, _ := newTestPaperTrader(t, dir)
+	pending := restarted.PendingCloseEvents()
+	if len(pending) != 1 || pending[0].OrderID != ev.OrderID {
+		t.Fatalf("pending close not persisted: %+v", pending)
+	}
+	pending[0].OrderID = "other"
+	if err := restarted.AcknowledgeCloseEvents([]string{"other"}); err != nil || len(restarted.PendingCloseEvents()) != 1 {
+		t.Fatalf("unrelated acknowledgement discarded the close: %v", err)
+	}
+	statePath = restarted.statePath
+	restarted.statePath = filepath.Join(dir, "missing", "acct.json")
+	if err := restarted.AcknowledgeCloseEvents([]string{ev.OrderID}); err == nil || len(restarted.PendingCloseEvents()) != 1 {
+		t.Fatalf("failed acknowledgement save should retain the event: %v", err)
+	}
+	restarted.statePath = statePath
+	if err := restarted.AcknowledgeCloseEvents([]string{ev.OrderID}); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := newTestPaperTrader(t, dir)
+	if len(again.PendingCloseEvents()) != 0 {
+		t.Fatal("acknowledged event was replayed on restart")
+	}
+}
+
 func TestPaperLongRoundTripAccountsFeesAndPnL(t *testing.T) {
 	pt, fm := newTestPaperTrader(t, t.TempDir())
 

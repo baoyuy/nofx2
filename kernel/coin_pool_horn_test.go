@@ -62,3 +62,18 @@ func TestStrategyNormalizesHornSource(t *testing.T) {
 		t.Fatalf("normalized source = %+v", cfg.CoinSource)
 	}
 }
+
+func TestStaticBinancePepeAliasUsesListedContractSymbol(t *testing.T) {
+	cfg := store.GetDefaultStrategyConfig("zh")
+	cfg.CoinSource = store.CoinSourceConfig{SourceType: "static", StaticCoins: []string{"PEPEUSDT"}}
+	engine := NewStrategyEngine(&cfg)
+	engine.SetExchange("binance_paper")
+
+	coins, err := engine.GetCandidateCoins()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(coins) != 1 || coins[0].Symbol != "1000PEPEUSDT" {
+		t.Fatalf("candidate coins = %+v, want 1000PEPEUSDT", coins)
+	}
+}

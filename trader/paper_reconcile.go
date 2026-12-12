@@ -9,6 +9,7 @@ import (
 	"nofx/logger"
 	"nofx/market"
 	"nofx/store"
+	"nofx/trader/binance"
 )
 
 // Paper-account position reconciliation.
@@ -63,9 +64,25 @@ func (at *AutoTrader) reconcilePaperPositions() error {
 	if at.store == nil || at.exchangeID == "" {
 		return nil
 	}
+	paperTrader, _ := at.trader.(*binance.PaperTrader)
+	if paperTrader != nil {
+		// Persist any simulated stop/target fills before reconciliation can see
+		// the now-flat account and close their database rows with placeholders.
+		if err := at.recordPaperCloses(paperTrader); err != nil {
+			return fmt.Errorf("record pending paper closes before reconciliation: %w", err)
+		}
+	}
+	// Do not race an AI open/close between the live snapshot and the DB write.
+	at.positionActionMu.Lock()
+	defer at.positionActionMu.Unlock()
 	positions, err := getFreshPositions(at.trader)
 	if err != nil {
 		return fmt.Errorf("read paper positions: %w", err)
+	}
+	// The simulator can trigger a stop independently while we read positions.
+	// Defer reconciliation until that fill has been committed.
+	if paperTrader != nil && len(paperTrader.PendingCloseEvents()) > 0 {
+		return nil
 	}
 	live, err := liveQtyFromPositions(positions)
 	if err != nil {
